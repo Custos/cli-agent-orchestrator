@@ -45,13 +45,44 @@ def db():
 
 class TestMessages:
     def test_auto_forward_header(self):
-        text = svc.build_auto_forward_message("w1", "developer", EdgeReason.NO_CALLBACK, "result")
-        assert text.startswith("[CAO auto-forward] Worker w1 (profile developer)")
+        text = svc.build_auto_forward_message(
+            "w1",
+            "developer",
+            EdgeReason.NO_CALLBACK,
+            "result",
+            edge_id=3502,
+            originating_message_id=6119,
+            terminal_status=TerminalStatus.IDLE,
+        )
+        assert text.startswith(
+            "[CAO auto-forward] Worker w1 (profile developer) has no recorded reply to follow-up 3502."
+        )
+        assert "Delegation edge ID: 3502" in text
+        assert "Originating inbox message ID: 6119" in text
+        assert "Last observed terminal status: idle." in text
         assert "Reason: did not call send_message" in text
+        assert "Terminal excerpt" in text
         assert "may be partial" in text
         assert 'send_message(receiver_id="w1"' in text
         assert 'delete_terminal("w1")' in text
         assert text.endswith("---\nresult")
+
+    def test_auto_forward_header_without_follow_up_message_id(self):
+        text = svc.build_auto_forward_message(
+            "w1",
+            "developer",
+            EdgeReason.NO_CALLBACK,
+            "result",
+            edge_id=42,
+            terminal_status=TerminalStatus.COMPLETED,
+        )
+        assert text.startswith(
+            "[CAO auto-forward] Worker w1 (profile developer) has no recorded reply to delegation 42."
+        )
+        assert "Delegation edge ID: 42" in text
+        assert "Originating inbox message ID:" not in text
+        assert "Last observed terminal status: completed." in text
+        assert "Terminal excerpt" in text
 
     def test_worker_ended_message(self):
         text = svc.build_worker_ended_message("w1", "developer", "was deleted", None)
@@ -242,9 +273,29 @@ class TestEvaluateCompletion:
         )
         assert f"no work was seen {int(svc.DELEGATION_PICKUP_TIMEOUT_SECONDS)}s" in text
         assert "It can be from an earlier turn." in text
+        assert "Terminal excerpt" in text
+        assert "Delegation edge ID:" in text
+        assert "Last observed terminal status: idle." in text
         assert "Check its terminal before you send the message again" in text
         assert "Resend" not in text
         assert text.endswith("---\nfinal answer")
+
+    def test_follow_up_auto_forward_includes_edge_message_id_and_status(self, db, env):
+        edge = create_delegation_edge("sup", "w1", EdgeSource.SEND_MESSAGE, message_id=6119)
+        mark_assign_edges_delivered("w1")
+        # Arm the send_message edge as delivered.
+        from cli_agent_orchestrator.clients.database import mark_message_edges_delivered
+
+        mark_message_edges_delivered([6119])
+        assert svc.evaluate_completion("w1") == 1
+        text = env["sent"][0][2]
+        assert text.startswith(
+            f"[CAO auto-forward] Worker w1 (profile developer) has no recorded reply to follow-up {edge.id}."
+        )
+        assert f"Delegation edge ID: {edge.id}" in text
+        assert "Originating inbox message ID: 6119" in text
+        assert "Last observed terminal status: idle." in text
+        assert "Terminal excerpt" in text
 
     def test_delivery_in_flight_blocks(self, db, env):
         _armed("sup", "w1")

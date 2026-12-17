@@ -70,37 +70,90 @@ _DONE_STATE_VALUES = frozenset(s.value for s in _DONE_STATES)
 
 
 def build_auto_forward_message(
-    worker_id: str, profile: Optional[str], reason: EdgeReason, last_response: Optional[str]
+    worker_id: str,
+    profile: Optional[str],
+    reason: EdgeReason,
+    last_response: Optional[str],
+    *,
+    edge_id: Optional[int] = None,
+    originating_message_id: Optional[int] = None,
+    terminal_status: Optional[TerminalStatus] = None,
 ) -> str:
-    return (
-        f"[CAO auto-forward] Worker {worker_id} (profile {profile or 'unknown'}) "
-        "went idle without calling send_message.\n"
-        f"Reason: {_REASON_TEXT[reason]}\n"
-        "Below is its last response, read from the terminal. It may be partial "
-        "or not the final result.\n"
-        f'The worker is still running. To continue: send_message(receiver_id="{worker_id}", ...)\n'
-        f'When done with it: delete_terminal("{worker_id}")\n'
-        "---\n"
-        f"{last_response if last_response else _UNREADABLE}"
+    if edge_id is not None and originating_message_id is not None:
+        headline = (
+            f"[CAO auto-forward] Worker {worker_id} (profile {profile or 'unknown'}) "
+            f"has no recorded reply to follow-up {edge_id}."
+        )
+    elif edge_id is not None:
+        headline = (
+            f"[CAO auto-forward] Worker {worker_id} (profile {profile or 'unknown'}) "
+            f"has no recorded reply to delegation {edge_id}."
+        )
+    else:
+        headline = (
+            f"[CAO auto-forward] Worker {worker_id} (profile {profile or 'unknown'}) "
+            "has no recorded reply."
+        )
+    lines = [headline]
+    if edge_id is not None:
+        lines.append(f"Delegation edge ID: {edge_id}")
+    if originating_message_id is not None:
+        lines.append(f"Originating inbox message ID: {originating_message_id}")
+    status_label = terminal_status.value if terminal_status is not None else "unknown"
+    lines.extend(
+        [
+            f"Last observed terminal status: {status_label}.",
+            f"Reason: {_REASON_TEXT[reason]}",
+            "Terminal excerpt (unverified pane capture; may be partial or not the final result):",
+            f'The worker is still running. To continue: send_message(receiver_id="{worker_id}", ...)',
+            f'When done with it: delete_terminal("{worker_id}")',
+            "---",
+            f"{last_response if last_response else _UNREADABLE}",
+        ]
     )
+    return "\n".join(lines)
 
 
 def build_pickup_timeout_message(
-    worker_id: str, profile: Optional[str], waited_seconds: float, last_response: Optional[str]
+    worker_id: str,
+    profile: Optional[str],
+    waited_seconds: float,
+    last_response: Optional[str],
+    *,
+    edge_id: Optional[int] = None,
+    originating_message_id: Optional[int] = None,
+    terminal_status: Optional[TerminalStatus] = None,
 ) -> str:
-    return (
-        f"[CAO auto-forward] Worker {worker_id} (profile {profile or 'unknown'}) "
-        "showed no sign of work on the last message delivered to it.\n"
-        f"Reason: no work was seen {int(waited_seconds)}s after delivery. The message may not "
-        "have been picked up (its paste or Enter can be lost), or the worker may have "
-        "answered too fast for its status to show it.\n"
-        "Below is its last response, read from the terminal. It can be from an earlier turn.\n"
-        "The worker is still running. Check its terminal before you send the message again: "
-        f'send_message(receiver_id="{worker_id}", ...)\n'
-        f'When done with it: delete_terminal("{worker_id}")\n'
-        "---\n"
-        f"{last_response if last_response else _UNREADABLE}"
+    lines = [
+        (
+            f"[CAO auto-forward] Worker {worker_id} (profile {profile or 'unknown'}) "
+            "showed no sign of work on the last message delivered to it."
+        )
+    ]
+    if edge_id is not None:
+        lines.append(f"Delegation edge ID: {edge_id}")
+    if originating_message_id is not None:
+        lines.append(f"Originating inbox message ID: {originating_message_id}")
+    status_label = terminal_status.value if terminal_status is not None else "unknown"
+    lines.extend(
+        [
+            f"Last observed terminal status: {status_label}.",
+            (
+                f"Reason: no work was seen {int(waited_seconds)}s after delivery. The message may not "
+                "have been picked up (its paste or Enter can be lost), or the worker may have "
+                "answered too fast for its status to show it."
+            ),
+            "Terminal excerpt (unverified pane capture). It can be from an earlier turn.",
+            (
+                "The worker is still running. Check its terminal before you send the message again: "
+                f'send_message(receiver_id="{worker_id}", ...)'
+            ),
+            f'When done with it: delete_terminal("{worker_id}")',
+            "---",
+            f"{last_response if last_response else _UNREADABLE}",
+        ]
     )
+    return "\n".join(lines)
 
 
 def build_worker_ended_message(
@@ -510,7 +563,8 @@ def evaluate_completion(terminal_id: str, registry: PluginRegistry | None = None
             return 0
         if get_pending_messages(terminal_id, limit=1):
             return 0
-        if status_monitor.get_status(terminal_id) not in _DONE_STATES:
+        observed_status = status_monitor.get_status(terminal_id)
+        if observed_status not in _DONE_STATES:
             return 0
         # Not started on its last input: pickup may still be on its way, so
         # wait, but only for so long. A lost paste or swallowed Enter never
@@ -531,8 +585,24 @@ def evaluate_completion(terminal_id: str, registry: PluginRegistry | None = None
 
         def text(edge: DelegationEdge) -> str:
             if waited is None:
-                return build_auto_forward_message(terminal_id, profile, edge.reason, last)
-            return build_pickup_timeout_message(terminal_id, profile, waited, last)
+                return build_auto_forward_message(
+                    terminal_id,
+                    profile,
+                    edge.reason,
+                    last,
+                    edge_id=edge.id,
+                    originating_message_id=edge.message_id,
+                    terminal_status=observed_status,
+                )
+            return build_pickup_timeout_message(
+                terminal_id,
+                profile,
+                waited,
+                last,
+                edge_id=edge.id,
+                originating_message_id=edge.message_id,
+                terminal_status=observed_status,
+            )
 
         forwarded = [
             edge
